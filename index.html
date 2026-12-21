@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="fr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MOVELOCK</title>
+<meta name="claude:search" content="Application de démonstration MOVELOCK pour gérer ses téléphones, enregistrer des positions GPS avec autorisation et consulter l’historique. Interface mobile sombre et bleue.">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+:root{color-scheme:dark;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+*{box-sizing:border-box}body{margin:0;background:#080B12;color:#fff;font:16px/1.55 -apple-system,system-ui,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;padding:12px 16px;border-bottom:1px solid #1d2535}
+header b{letter-spacing:.08em;margin-right:auto;font-size:18px}a{color:#8fb0ff}
+nav{display:flex;gap:14px;overflow-x:auto;max-width:100%;font-size:15px}nav a{color:#8B95A7;text-decoration:none;white-space:nowrap}nav a.on{color:#fff}
+main{max-width:720px;margin:auto;padding:20px 16px 48px}
+h1{font-size:34px;line-height:1.15;margin:12px 0}h2{font-size:21px;margin:30px 0 10px}p,small{color:#8B95A7}
+.c{background:#101624;border:1px solid #1d2535;border-radius:14px;padding:14px;margin:10px 0}
+button,.b{background:#2563EB;color:#fff;border:0;border-radius:10px;padding:11px 16px;font:inherit;text-decoration:none;display:inline-block;margin:4px 4px 4px 0}
+.g{background:#1d2535}.r{background:#8f2633}
+input,select{width:100%;padding:12px;margin:4px 0 10px;background:#080B12;color:#fff;border:1px solid #2b3550;border-radius:10px;font:inherit}
+input[type=checkbox]{width:auto;margin-right:8px}
+.n{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.n .c{margin:0}.n strong{display:block;font-size:26px}
+#map{height:300px;border-radius:14px;background:#101624;overflow:hidden;position:relative;z-index:0}
+.leaflet-pane,.leaflet-tile,.leaflet-marker-icon,.leaflet-layer{position:absolute;left:0;top:0}.leaflet-pane svg{position:absolute}.leaflet-container img.leaflet-tile{max-width:none!important}
+.demo{color:#ffcf6b}#msg{position:fixed;left:16px;right:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));background:#fff;color:#080B12;padding:12px;border-radius:10px;display:none;z-index:999}
+footer{border-top:1px solid #1d2535;padding:20px 16px;color:#8B95A7;font-size:14px;text-align:center}
+</style></head><body>
+<header><b>🔒 MOVELOCK</b><nav id="nav"></nav></header>
+<main id="app"></main>
+<footer>MOVELOCK, Kinshasa. Your Phone. Your Security. Your Control.<br>Version de démonstration : les données restent dans ce navigateur. <a href="#conditions">Conditions et confidentialité</a></footer>
+<div id="msg" role="status"></div>
+<script>
+let db={users:[],me:null};
+try{db=JSON.parse(localStorage.getItem('movelock'))||db}catch(e){}
+const save=()=>{try{localStorage.setItem('movelock',JSON.stringify(db))}catch(e){toast('Sauvegarde impossible sur ce navigateur')}};
+const $=i=>document.getElementById(i), val=i=>$(i).value.trim();
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const user=()=>db.users.find(u=>u.email===db.me);
+const date=t=>new Date(t).toLocaleString('fr-FR');
+let tm,sel=null,edit=null,filter='',ask='',map;
+function toast(t){const m=$('msg');m.textContent=t;m.style.display='block';clearTimeout(tm);tm=setTimeout(()=>m.style.display='none',3500)}
+async function hash(s){try{const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('')}catch(e){let h=5381;for(const c of s)h=(h*33^c.charCodeAt(0))>>>0;return 'x'+h}}
+const go=p=>{if(location.hash==='#'+p)render();else location.hash=p};
+const log=t=>{const u=user();u.notes.unshift({t:Date.now(),x:t});u.notes=u.notes.slice(0,20)};
+const last=d=>user().hist.find(h=>h.d===d.id);
+const where=h=>h?`${h.lat.toFixed(5)}, ${h.lon.toFixed(5)}<br><small>${date(h.t)}, précision ${h.acc?Math.round(h.acc)+' m':'non disponible'}</small>${h.demo?'<br><span class="demo">Position de démonstration (fictive)</span>':''}`:'<small>Aucune position connue</small>';
+const field=(id,label,type='text',v='')=>`<label for="${id}">${label}</label><input id="${id}" type="${type}" value="${esc(v)}">`;
+const options=(cur,all)=>(all?'<option value="">Tous les appareils</option>':'')+user().dev.map(d=>`<option value="${d.id}" ${d.id===cur?'selected':''}>${esc(d.name)}</option>`).join('');
+
+const V={
+accueil:()=>`<h1>Votre téléphone garde une trace. Vous gardez le contrôle.</h1>
+<p>Enregistrez vos appareils et retrouvez leur dernière position connue, avec votre accord.</p>
+<a class="b" href="#inscription">Créer un compte</a><a class="b g" href="#connexion">Se connecter</a>
+<div class="c"><small>Aperçu du tableau de bord <span class="demo">(démonstration)</span></small><br><b>iPhone de Grâce</b><br>Gombe, Kinshasa<br><small>Dernière position connue il y a 12 min</small></div>
+<h2>Ce que vous pouvez faire</h2><div class="c">Gérer vos téléphones, voir la carte, filtrer l’historique et recevoir des notifications dans l’application.</div>
+<h2>Sécurité et confidentialité</h2><div class="c">Aucun suivi secret, aucune caméra, aucun contournement d’iOS ou d’Android. La position n’est lue que lorsque vous appuyez sur le bouton et l’autorisez.</div>
+<h2>Questions fréquentes</h2>${[['Peut-on localiser un téléphone éteint ?','Non. Une application web ne peut pas localiser en temps réel un téléphone éteint. Seule une dernière position déjà enregistrée reste visible.'],['Puis-je suivre un autre téléphone à distance ?','Pas avec cette version. Elle enregistre uniquement la position de l’appareil sur lequel vous l’utilisez.'],['En cas de vol ?','Utilisez aussi « Localiser » d’Apple ou « Localiser mon appareil » de Google, puis portez plainte.']].map(q=>`<details class="c"><summary>${q[0]}</summary><p>${q[1]}</p></details>`).join('')}
+<h2>Formules à venir</h2>${[['Free','Appareils limités et fonctions de base'],['Premium','Gestion avancée, historique étendu, plus de notifications'],['Business','Plusieurs appareils et outils professionnels']].map(f=>`<div class="c"><b>${f[0]}</b><br><small>${f[1]}. Prix à définir.</small></div>`).join('')}`,
+inscription:()=>`<h2>Créer un compte de démonstration</h2><p class="demo">Authentification locale, non sécurisée pour la production. N’utilisez pas un vrai mot de passe.</p>
+${field('nom','Nom complet')}${field('mail','Adresse e-mail','email')}${field('mdp','Mot de passe (8 caractères minimum)','password')}${field('mdp2','Confirmer le mot de passe','password')}
+<label><input type="checkbox" id="ok">J’accepte les <a href="#conditions">conditions d’utilisation</a></label><br><button data-a="signup">Créer mon compte</button>`,
+connexion:()=>`<h2>Se connecter</h2>${field('mail','Adresse e-mail','email')}${field('mdp','Mot de passe','password')}<button class="g" data-a="eye">Afficher ou masquer</button><button data-a="login">Se connecter</button>`,
+conditions:()=>`<h2>Conditions et confidentialité</h2><div class="c">N’enregistrez que des appareils qui vous appartiennent ou dont le propriétaire a consenti. Les données sont stockées dans ce navigateur, sans envoi à un serveur MOVELOCK. La carte charge des images depuis OpenStreetMap. Vous pouvez tout supprimer dans les paramètres.</div>`,
+tableau:u=>{const recent=u.dev.filter(d=>last(d)&&!last(d).demo&&Date.now()-last(d).t<864e5).length;return `<h2>Bonjour ${esc(u.name)}</h2>
+<div class="n"><div class="c"><strong>${u.dev.length}</strong><small>appareils</small></div><div class="c"><strong>${recent}</strong><small>actifs sur 24 h</small></div><div class="c"><strong>${u.hist.length}</strong><small>positions</small></div></div>
+<a class="b" href="#carte">Localiser</a><a class="b g" href="#appareils">Ajouter un appareil</a><a class="b g" href="#historique">Historique</a>
+<h2>Dernières positions</h2>${u.dev.map(d=>`<div class="c"><b>${esc(d.name)}</b><br>${where(last(d))}</div>`).join('')||'<p>Ajoutez votre premier appareil.</p>'}
+<h2>Notifications</h2>${u.notes.slice(0,5).map(n=>`<div class="c">${esc(n.x)}<br><small>${date(n.t)}</small></div>`).join('')||'<p>Rien pour le moment.</p>'}`},
+appareils:u=>{const e=u.dev.find(d=>d.id===edit)||{};return `<h2>${e.id?'Modifier l’appareil':'Ajouter un téléphone'}</h2>
+${field('dn','Nom','text',e.name||'')}${field('dm','Modèle','text',e.model||'')}<button data-a="dsave">Enregistrer</button>${e.id?'<button class="g" data-a="cancel">Annuler</button>':''}
+<h2>Mes appareils</h2>${u.dev.map(d=>`<div class="c"><b>${esc(d.name)}</b> <small>${esc(d.model)}</small><br><small>Statut : ${last(d)?(last(d).demo?'démonstration':'position enregistrée'):'jamais localisé'}</small><br>${where(last(d))}<br><button data-a="see" data-id="${d.id}">Carte</button><button class="g" data-a="edit" data-id="${d.id}">Modifier</button><button class="r" data-a="del" data-id="${d.id}">${ask===d.id?'Confirmer la suppression':'Supprimer'}</button></div>`).join('')||'<p>Aucun appareil.</p>'}`},
+carte:u=>{if(!u.dev.length)return '<h2>Carte</h2><p>Ajoutez d’abord un appareil.</p><a class="b" href="#appareils">Ajouter un appareil</a>';if(!u.dev.some(d=>d.id===sel))sel=u.dev[0].id;const h=last({id:sel});return `<h2>Localisation</h2><select id="pick">${options(sel)}</select><div id="map"></div>
+<div class="c"><small>Dernière position connue</small><br>${where(h)}${h?`<br><a target="_blank" rel="noopener" href="https://www.openstreetmap.org/?mlat=${h.lat}&mlon=${h.lon}#map=16/${h.lat}/${h.lon}">Ouvrir dans OpenStreetMap</a>`:''}</div>
+<p>La position actuelle est celle du téléphone que vous tenez. Ne l’attribuez qu’à cet appareil.</p>
+<button data-a="gps">Enregistrer ma position actuelle</button><button class="g" data-a="fake">Ajouter une position de démonstration</button>`},
+historique:u=>`<h2>Historique</h2><select id="filter">${options(filter,true)}</select>${u.hist.filter(h=>!filter||h.d===filter).map(h=>`<div class="c"><b>${esc((u.dev.find(d=>d.id===h.d)||{}).name||'')}</b><br>${where(h)}</div>`).join('')||'<p>Aucune position. Utilisez la carte pour en enregistrer une.</p>'}`,
+parametres:u=>`<h2>Paramètres</h2>${field('pn','Nom complet','text',u.name)}${field('pm','Adresse e-mail','email',u.email)}<label><input type="checkbox" id="pref" ${u.pref?'checked':''}>Afficher un message après chaque position</label><br><button data-a="profile">Enregistrer</button>
+<h2>Compte</h2><a class="b g" href="#appareils">Gérer les appareils</a><a class="b g" href="#conditions">Confidentialité</a><button class="g" data-a="logout">Se déconnecter</button><button class="r" data-a="wipe">${ask==='wipe'?'Confirmer : tout effacer':'Supprimer mon compte et mes données'}</button>`};
+
+function render(){
+let p=location.hash.slice(1)||'accueil';if(!V[p])p='accueil';
+const u=user();
+if(!u&&['tableau','appareils','carte','historique','parametres'].includes(p))p='connexion';
+$('nav').innerHTML=(u?[['tableau','Tableau'],['appareils','Appareils'],['carte','Carte'],['historique','Historique'],['parametres','Paramètres']]:[['accueil','Accueil'],['inscription','Créer un compte'],['connexion','Se connecter']]).map(l=>`<a href="#${l[0]}" class="${l[0]===p?'on':''}">${l[1]}</a>`).join('');
+if(map){map.remove();map=null}
+$('app').innerHTML=V[p](u);
+if(p==='carte'&&$('map'))draw();
+}
+function draw(){
+const h=last({id:sel}),box=$('map');
+const fail=()=>{if(map){map.remove();map=null}box.innerHTML='<p style="padding:16px">La carte ne peut pas se charger dans cet aperçu. Les coordonnées restent exactes : utilisez le lien OpenStreetMap ci-dessous. La carte intégrée s’affichera une fois le site hébergé.</p>'};
+if(!window.L)return fail();
+const c=h?[h.lat,h.lon]:[-4.325,15.3222];
+map=L.map(box).setView(c,h?15:11);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'}).on('tileerror',fail).addTo(map);
+if(h)L.circleMarker(c,{radius:9,color:'#fff',fillColor:'#2563EB',fillOpacity:1}).addTo(map);
+}
+function add(d,lat,lon,acc,demo){const u=user();u.hist.unshift({d,lat,lon,acc,demo,t:Date.now()});u.hist=u.hist.slice(0,200);log(demo?'Position de démonstration ajoutée':'Position réelle enregistrée');save();if(u.pref)toast('Position enregistrée');render()}
+const A={
+async signup(){const n=val('nom'),m=val('mail').toLowerCase(),p=$('mdp').value;
+if(n.length<2)return toast('Indiquez votre nom complet');if(!/^\S+@\S+\.\S+$/.test(m))return toast('Adresse e-mail invalide');if(p.length<8)return toast('Mot de passe : 8 caractères minimum');if(p!==$('mdp2').value)return toast('Les mots de passe sont différents');if(!$('ok').checked)return toast('Acceptez les conditions pour continuer');if(db.users.some(u=>u.email===m))return toast('Ce compte existe déjà');
+db.users.push({name:n,email:m,salt:m,pass:await hash(m+p),dev:[],hist:[],notes:[],pref:true});db.me=m;log('Compte créé');save();go('tableau')},
+async login(){const m=val('mail').toLowerCase(),u=db.users.find(x=>x.email===m);if(!u||u.pass!==await hash(u.salt+$('mdp').value))return toast('E-mail ou mot de passe incorrect');db.me=m;save();go('tableau')},
+eye(){$('mdp').type=$('mdp').type==='password'?'text':'password'},
+dsave(){const name=val('dn'),model=val('dm');if(!name||!model)return toast('Indiquez le nom et le modèle');const d=user().dev.find(x=>x.id===edit);if(d)Object.assign(d,{name,model});else user().dev.push({id:'d'+Date.now(),name,model});log((d?'Appareil modifié : ':'Appareil ajouté : ')+name);edit=null;save();render()},
+cancel(){edit=null;render()},
+edit(id){edit=id;render();scrollTo(0,0)},
+see(id){sel=id;go('carte')},
+del(id){if(ask!==id){ask=id;return render()}const u=user();u.dev=u.dev.filter(d=>d.id!==id);u.hist=u.hist.filter(h=>h.d!==id);edit=null;log('Appareil supprimé');save();render()},
+gps(){if(!navigator.geolocation)return toast('Géolocalisation non disponible');const id=sel,me=db.me;toast('Autorisez la localisation…');navigator.geolocation.getCurrentPosition(p=>{if(db.me===me)add(id,p.coords.latitude,p.coords.longitude,p.coords.accuracy,false)},e=>toast(e.code===1?'Localisation refusée ou bloquée dans cet aperçu':'Position introuvable, réessayez dehors'),{enableHighAccuracy:true,timeout:15000})},
+fake(){add(sel,-4.3033,15.3105,null,true)},
+profile(){const u=user(),n=val('pn'),m=val('pm').toLowerCase();if(n.length<2||!/^\S+@\S+\.\S+$/.test(m))return toast('Nom ou e-mail invalide');if(db.users.some(x=>x!==u&&x.email===m))return toast('E-mail déjà utilisé');u.name=n;u.email=db.me=m;u.pref=$('pref').checked;save();toast('Profil enregistré');render()},
+logout(){db.me=null;sel=edit=null;filter='';save();go('accueil')},
+wipe(){if(ask!=='wipe'){ask='wipe';return render()}db.users=db.users.filter(u=>u.email!==db.me);A.logout();toast('Compte et données supprimés')}
+};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b)return;const a=b.dataset.a;if(a!=='del'&&a!=='wipe')ask='';A[a](b.dataset.id)});
+document.addEventListener('change',e=>{if(e.target.id==='pick'){sel=e.target.value;render()}if(e.target.id==='filter'){filter=e.target.value;render()}});
+addEventListener('hashchange',()=>{ask='';edit=null;render();scrollTo(0,0)});
+render();
+</script></body></html>
